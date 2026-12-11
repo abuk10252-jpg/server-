@@ -133,6 +133,8 @@ router.post("/:id/files", verifyToken, loadUser, requireAdmin, upload.single("fi
     // لو الأدمن كتب اسم مخصص للملف، بنستخدمه؛ لو لأ بنستخدم الاسم الأصلي بعد فكه
     const displayName = (req.body.name && req.body.name.trim()) || decodedOriginalName;
     const folder = (req.body.folder && req.body.folder.trim()) || "General";
+    // silent=1 -> رفع جماعي (مثلاً من استيراد Drive): بدون إشعار ولا منشور أخبار ولا Push لكل ملف
+    const silent = req.body.silent === "1" || req.body.silent === "true";
 
     const url = await uploadToR2(req.file.buffer, storagePath, req.file.mimetype);
 
@@ -152,53 +154,55 @@ router.post("/:id/files", verifyToken, loadUser, requireAdmin, upload.single("fi
       files: admin.firestore.FieldValue.arrayUnion(fileData),
     });
 
-    // إشعار + منشور في الأخبار بالملف الجديد ومساره الكامل
-    const courseData = courseDoc.data();
-    const courseName = courseData.name_ar || courseData.name || "";
-    const uploaderName = req.user?.name || req.user?.displayName || "Admin";
+    if (!silent) {
+      // إشعار + منشور في الأخبار بالملف الجديد ومساره الكامل
+      const courseData = courseDoc.data();
+      const courseName = courseData.name_ar || courseData.name || "";
+      const uploaderName = req.user?.name || req.user?.displayName || "Admin";
 
-    db.collection("notifications").add({
-      title: "ملف جديد",
-      body: `${uploaderName} رفع "${displayName}" في مجلد "${folder}" - مادة ${courseName}`,
-      course_id: req.params.id,
-      course_name: courseName,
-      folder,
-      file_id: fileId,
-      file_name: displayName,
-      file_type: ext,
-      created_at: Date.now(),
-      read: false,
-    }).catch(err => console.error("notification error:", err.message));
+      db.collection("notifications").add({
+        title: "ملف جديد",
+        body: `${uploaderName} رفع "${displayName}" في مجلد "${folder}" - مادة ${courseName}`,
+        course_id: req.params.id,
+        course_name: courseName,
+        folder,
+        file_id: fileId,
+        file_name: displayName,
+        file_type: ext,
+        created_at: Date.now(),
+        read: false,
+      }).catch(err => console.error("notification error:", err.message));
 
-    // منشور الأخبار بتاع الملف الجديد نوعه "file" مش "news" العادي،
-    // عشان الفرونت إند يعرضه كمربع صغير بدون تعليقات، ويودي مباشرة للملف
-    db.collection("news").add({
-      type: "file",
-      title: "ملف جديد",
-      title_ar: "ملف جديد",
-      content: `تم رفع "${displayName}" في مجلد "${folder}" - مادة ${courseName}`,
-      content_ar: `تم رفع "${displayName}" في مجلد "${folder}" - مادة ${courseName}`,
-      course_id: req.params.id,
-      folder,
-      file_id: fileId,
-      file_name: displayName,
-      file_type: ext,
-      created_by: req.uid,
-      created_by_name: uploaderName,
-      created_by_photo: req.user?.profile_pic || "",
-      created_at: Date.now(),
-      reactions: {},
-      user_reactions: {},
-      comments: [],
-    }).catch(err => console.error("news post error:", err.message));
+      // منشور الأخبار بتاع الملف الجديد نوعه "file" مش "news" العادي،
+      // عشان الفرونت إند يعرضه كمربع صغير بدون تعليقات، ويودي مباشرة للملف
+      db.collection("news").add({
+        type: "file",
+        title: "ملف جديد",
+        title_ar: "ملف جديد",
+        content: `تم رفع "${displayName}" في مجلد "${folder}" - مادة ${courseName}`,
+        content_ar: `تم رفع "${displayName}" في مجلد "${folder}" - مادة ${courseName}`,
+        course_id: req.params.id,
+        folder,
+        file_id: fileId,
+        file_name: displayName,
+        file_type: ext,
+        created_by: req.uid,
+        created_by_name: uploaderName,
+        created_by_photo: req.user?.profile_pic || "",
+        created_at: Date.now(),
+        reactions: {},
+        user_reactions: {},
+        comments: [],
+      }).catch(err => console.error("news post error:", err.message));
 
-    // إشعار Push حقيقي يبان في شريط إشعارات الموبايل لكل الطلاب (ما عدا اللي رفع الملف)
-    notifyAllUsers({
-      title: "ملف جديد",
-      body: `${uploaderName} رفع "${displayName}" في مجلد "${folder}" - مادة ${courseName}`,
-      data: { course_id: req.params.id, file_id: fileId },
-      excludeUid: req.uid,
-    }).catch(err => console.error("push notification error:", err.message));
+      // إشعار Push حقيقي يبان في شريط إشعارات الموبايل لكل الطلاب (ما عدا اللي رفع الملف)
+      notifyAllUsers({
+        title: "ملف جديد",
+        body: `${uploaderName} رفع "${displayName}" في مجلد "${folder}" - مادة ${courseName}`,
+        data: { course_id: req.params.id, file_id: fileId },
+        excludeUid: req.uid,
+      }).catch(err => console.error("push notification error:", err.message));
+    }
 
     return res.json({ success: true, file: fileData });
   } catch (err) {
