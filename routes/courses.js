@@ -211,25 +211,46 @@ router.post("/:id/files", verifyToken, loadUser, requireAdmin, upload.single("fi
   }
 });
 
-router.delete("/:id/files/:fileId", verifyToken, loadUser, requireAdmin, async (req, res) => {
-  try {
-    const courseRef = db.collection("courses").doc(req.params.id);
-    const courseDoc = await courseRef.get();
-    if (!courseDoc.exists) return res.status(404).json({ error: "Course not found" });
 
+
+
+// إدارة الملفات من CHEMI: تظل محمية بتوكن Firebase لمستخدم admin/super_admin.
+router.patch('/:id/files/:fileId/move', verifyToken, loadUser, requireAdmin, async (req, res) => {
+  try {
+    const folder = String(req.body?.folder || '').trim();
+    if (!folder || folder.length > 120) return res.status(400).json({ error: 'Valid folder is required' });
+    const courseRef = db.collection('courses').doc(req.params.id);
+    const snap = await courseRef.get();
+    if (!snap.exists) return res.status(404).json({ error: 'Course not found' });
+    const files = snap.data().files || [];
+    const target = files.find(f => f.id === req.params.fileId);
+    if (!target) return res.status(404).json({ error: 'File not found' });
+    if (String(target.folder || 'General') === folder) return res.json({ success: true, unchanged: true, file: target });
+    const updated = files.map(f => f.id === req.params.fileId ? { ...f, folder, updated_at: Date.now(), moved_by: req.uid } : f);
+    await courseRef.update({ files: updated });
+    return res.json({ success: true, file: updated.find(f => f.id === req.params.fileId) });
+  } catch (err) {
+    console.error('Move file error:', err);
+    return res.status(500).json({ error: 'Failed to move file' });
+  }
+});
+
+// الحذف لا يتم إلا مع confirm=true؛ CHEMI يجب أن يطلب موافقة صريحة قبل استدعاء هذا المسار.
+router.delete('/:id/files/:fileId', verifyToken, loadUser, requireAdmin, async (req, res) => {
+  try {
+    if (req.body?.confirm !== true) return res.status(428).json({ error: 'Explicit confirmation required', confirmation_required: true });
+    const courseRef = db.collection('courses').doc(req.params.id);
+    const courseDoc = await courseRef.get();
+    if (!courseDoc.exists) return res.status(404).json({ error: 'Course not found' });
     const files = courseDoc.data().files || [];
     const target = files.find(f => f.id === req.params.fileId);
-    const remaining = files.filter(f => f.id !== req.params.fileId);
-
-    await courseRef.update({ files: remaining });
-
-    if (target?.path) {
-      await deleteFromR2(target.path).catch(() => {});
-    }
-
-    return res.json({ success: true });
+    if (!target) return res.status(404).json({ error: 'File not found' });
+    await courseRef.update({ files: files.filter(f => f.id !== req.params.fileId) });
+    if (target.path) await deleteFromR2(target.path);
+    return res.json({ success: true, deleted_file: { id: target.id, name: target.name, folder: target.folder } });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    console.error('Delete file error:', err);
+    return res.status(500).json({ error: 'Failed to delete file' });
   }
 });
 
